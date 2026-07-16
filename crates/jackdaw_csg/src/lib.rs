@@ -44,7 +44,9 @@ use jackdaw_geometry::{
     BrushFaceData, BrushPlane, BrushTopology, EPSILON, FaceMaterial, compute_face_tangent_axes,
     newell_normal, triangulate_face_polygon, triangulate_polygon_with_holes,
 };
-use manifold_csg::manifold::Manifold;
+// use manifold_csg::manifold::Manifold;
+use manifold_rust::manifold::Manifold;
+use manifold_rust::types::MeshGL64;
 
 /// Which boolean op to apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -243,8 +245,16 @@ fn brush_to_manifold(input: &CsgInput<'_>) -> Result<ConvertedInput, CsgError> {
         return Err(CsgError::DegenerateBrush);
     }
 
-    let manifold = Manifold::from_mesh_f64(&vert_props, 3, &tri_indices)
-        .map_err(|e| CsgError::ManifoldRejected(format!("{e:?}")))?;
+    // let manifold = Manifold::from_mesh_f64(&vert_props, 3, &tri_indices)
+    //     .map_err(|e| CsgError::ManifoldRejected(format!("{e:?}")))?;
+
+    let meshgl = MeshGL64 {
+        num_prop: 3,
+        vert_properties: vert_props,
+        tri_verts: tri_indices,
+        ..Default::default()
+    };
+    let manifold = Manifold::from_mesh_gl64(&meshgl);
 
     // Set a fixed merge/coincidence tolerance before any boolean. See
     // `MANIFOLD_TOLERANCE` for the rationale. The kernel's bounds-relative
@@ -294,7 +304,12 @@ fn manifold_to_brush(
     if manifold.is_empty() {
         return Err(CsgError::EmptyResult);
     }
-    let (props, nprops, tris) = manifold.to_mesh_f64();
+    let meshgl = manifold.get_mesh_gl64(0);
+    let (props, nprops, tris) = (
+        &meshgl.vert_properties,
+        meshgl.num_prop as usize,
+        &meshgl.tri_verts
+    );
     if tris.len() < 3 {
         return Err(CsgError::EmptyResult);
     }
@@ -848,7 +863,13 @@ pub fn brush_batch_union(inputs: &[CsgInput<'_>]) -> Result<CsgBrush, CsgError> 
         converted.push(brush_to_manifold(input)?);
     }
     let manifolds: Vec<Manifold> = converted.iter().map(|c| c.manifold.clone()).collect();
-    let result = Manifold::batch_union(&manifolds);
+    // let result = Manifold::batch_union(&manifolds);
+    let result = manifolds.into_iter()
+        .fold(None, |sum, next| match sum {
+            Some(prev) => Some(next.union(&prev)),
+            None => Some(next)
+        })
+        .unwrap();
     let runs: Vec<&[FaceSlot]> = converted.iter().map(|c| c.face_slots.as_slice()).collect();
     manifold_to_brush(&result, &runs)
 }
